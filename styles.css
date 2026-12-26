@@ -670,6 +670,10 @@ html[data-theme="dark"] .brand h1 {
   border-radius: var(--radius-sm);
 }
 
+[hidden] {
+  display: none !important;
+}
+
 /* ---------- 弹窗 ---------- */
 .modal {
   position: fixed;
