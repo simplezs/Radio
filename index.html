@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f9f3e8" />
+  <title>🎧 全球网络电台</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-icon">📻</span>
+        <div>
+          <h1>全球网络电台</h1>
+          <p class="subtitle">Radio Browser · 235 个国家 · 收藏 · 录音 · 回放</p>
+        </div>
+      </div>
+      <button id="themeToggle" class="icon-btn" type="button" title="切换深色/浅色模式" aria-label="切换主题">🌙</button>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button id="navFavorites" class="tab active" type="button" data-view="favorites" role="tab">⭐ 我的收藏</button>
+      <button id="navSearch" class="tab" type="button" data-view="search" role="tab">🔍 搜索电台</button>
+      <button id="navRecordings" class="tab" type="button" data-view="recordings" role="tab">⏺️ 录音回放</button>
+    </nav>
+
+    <!-- 搜索视图 -->
+    <section id="view-search" class="view" hidden>
+      <form id="searchForm" class="search-form">
+        <div class="form-row">
+          <input id="searchInput" class="input" type="text" placeholder="电台名称关键词（留空则按国家/标签浏览）" />
+          <select id="countrySelect" class="select" aria-label="选择国家">
+            <option value="">🌍 全部国家</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <input id="tagInput" class="input" type="text" placeholder="标签或语言，如 jazz / news / chinese" />
+          <select id="sortSelect" class="select" aria-label="排序方式">
+            <option value="clickcount">按热度</option>
+            <option value="votes">按票数</option>
+            <option value="name">按名称</option>
+            <option value="random">随机</option>
+          </select>
+          <button id="searchBtn" class="btn btn-primary" type="submit">搜索</button>
+        </div>
+        <div class="form-row options-row">
+          <label class="checkbox-label"><input id="httpsOnly" type="checkbox" checked /> 仅显示 HTTPS 电台（推荐）</label>
+          <span class="hint">取消勾选可显示 HTTP 电台，但在 HTTPS 页面中会被浏览器拦截</span>
+        </div>
+      </form>
+      <div id="searchStatus" class="status-line"></div>
+      <div id="stationResults" class="station-list"></div>
+    </section>
+
+    <!-- 收藏视图 -->
+    <section id="view-favorites" class="view">
+      <div class="toolbar">
+        <span id="favCount" class="muted">0 个收藏</span>
+        <div class="toolbar-actions">
+          <button id="addCustomBtn" class="btn btn-sm" type="button">➕ 手动添加</button>
+          <button id="exportFavBtn" class="btn btn-sm" type="button">⬇️ 导出</button>
+          <button id="importFavBtn" class="btn btn-sm" type="button">⬆️ 导入</button>
+          <input id="importFileInput" type="file" accept="application/json,.json" hidden />
+        </div>
+      </div>
+      <div id="favList" class="station-list"></div>
+    </section>
+
+    <!-- 录音视图 -->
+    <section id="view-recordings" class="view" hidden>
+      <div class="toolbar">
+        <span id="storageInfo" class="muted">本地存储：计算中…</span>
+        <span id="recStatus" class="muted"></span>
+      </div>
+      <div id="recordingList" class="station-list"></div>
+    </section>
+
+    <!-- 播放器 -->
+    <div id="playerBar" class="player-bar">
+      <div class="player-info">
+        <div id="nowTitle" class="now-title">未选择电台</div>
+        <div id="nowMeta" class="now-meta">点击任意电台开始播放</div>
+      </div>
+      <div class="player-controls">
+        <button id="playPauseBtn" class="btn btn-primary" type="button" title="播放/暂停">▶</button>
+        <button id="stopBtn" class="btn" type="button" title="停止">⏹</button>
+        <button id="recordBtn" class="btn btn-record" type="button" title="录制当前电台">⏺ 录音</button>
+        <div id="recIndicator" class="rec-indicator" hidden><span class="rec-dot"></span> <span id="recTimer">00:00</span></div>
+        <label class="volume-wrap" title="音量">
+          🔊 <input id="volumeSlider" type="range" min="0" max="1" step="0.01" value="0.8" />
+        </label>
+      </div>
+      <div id="playerError" class="player-error" hidden></div>
+    </div>
+  </div>
+
+  <!-- 通用弹窗 -->
+  <div id="modal" class="modal" hidden>
+    <div class="modal-backdrop" data-close="true"></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle">添加电台</h2>
+        <button id="modalClose" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-foot">
+        <button id="modalCancel" class="btn" type="button">取消</button>
+        <button id="modalSave" class="btn btn-primary" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <audio id="audioEl" preload="none"></audio>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="api.js"></script>
+  <script src="storage.js"></script>
+  <script src="recorder.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
