@@ -87,6 +87,7 @@
       <div class="player-controls">
         <button id="playPauseBtn" class="btn btn-primary" type="button" title="播放/暂停">▶</button>
         <button id="stopBtn" class="btn" type="button" title="停止">⏹</button>
+        <button id="nextBtn" class="btn" type="button" title="换下一个可用电台">⏭</button>
         <button id="recordBtn" class="btn btn-record" type="button" title="录制当前电台">⏺ 录音</button>
         <div id="recIndicator" class="rec-indicator" hidden><span class="rec-dot"></span> <span id="recTimer">00:00</span></div>
         <label class="volume-wrap" title="音量">
@@ -94,6 +95,7 @@
         </label>
       </div>
       <div id="playerError" class="player-error" hidden></div>
+      <div id="loadingBar" class="loading-bar" hidden><span class="spinner"></span> <span id="loadingText">正在连接电台…</span></div>
     </div>
   </div>
 
@@ -113,7 +115,7 @@
     </div>
   </div>
 
-  <audio id="audioEl" preload="none"></audio>
+  <audio id="audioEl" preload="none" crossorigin="anonymous"></audio>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="api.js"></script>

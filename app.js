@@ -13,8 +13,12 @@
     playing: false,
     recording: false,
     recSeconds: 0,
+    loading: false,
+    loadToken: 0,
+    streamUrl: '',
     theme: localStorage.getItem('radio-web-theme') || 'light',
   };
+  const probeInfo = new Map(); // url -> { latencyMs, cors, ok }
 
   // ---------- Toast ----------
   let toastTimer;
@@ -62,7 +66,14 @@
     const url = s.url_resolved || s.url || '';
     const https = RadioAPI.isHttps(url);
     const active = state.current && (state.current.url === url || state.current.stationuuid && state.current.stationuuid === s.stationuuid);
+    const p = probeInfo.get(url);
     const bits = [s.country || '', s.codec || '', s.bitrate ? s.bitrate + ' kbps' : ''];
+    if (p && p.ok) {
+      bits.push(`${p.latencyMs}ms`);
+      if (p.cors) bits.push('可录');
+    } else if (p && !p.ok) {
+      bits.push('⚠ ' + (p.error || '连接失败'));
+    }
     return `
       <div class="station-item${active ? ' playing' : ''}" data-url="${escapeHtml(url)}">
         <button class="station-main play-station" type="button" title="播放">
@@ -201,31 +212,52 @@
 
   // ---------- 播放 ----------
   let playTimeout;
+  function setLoading(on, text) {
+    state.loading = on;
+    $('loadingBar').hidden = !on;
+    if (text) $('loadingText').textContent = text;
+    updatePlayer();
+  }
+
   function playStation(station) {
     const url = station.url_resolved || station.url;
     if (!url) { toast('该电台没有播放地址'); return; }
-
     if (!RadioAPI.isHttps(url) && location.protocol === 'https:') {
       toast('该电台是 HTTP 流，在 HTTPS 页面会被拦截，请勾选其他 HTTPS 电台');
       return;
     }
     stopRecordingIfAny();
+    const token = ++state.loadToken;
     state.current = { ...station, url, isRecording: false };
-    state.playing = true;
+    state.streamUrl = url;
+    state.playing = false;
     $('playerError').hidden = true;
-    RadioAPI.attachHls(audio, url);
+    setLoading(true, '正在连接 ' + (station.name || '电台') + '…');
     audio.volume = parseFloat($('volumeSlider').value);
-    audio.play().catch((err) => {
-      state.playing = false;
-      showPlayerError('播放失败：' + (err?.message || '电台可能已离线或格式不支持'));
+    // 若已探测为失败，直接跳过长时间等待并提示
+    const known = probeInfo.get(url);
+    if (known && !known.ok) {
+      setLoading(false);
+      showPlayerError('该电台已探测为不可用（' + (known.error || '连接失败') + '），点 ⏭ 换一个');
+      return;
+    }
+    RadioAPI.attachHls(audio, url, (detail) => {
+      if (token !== state.loadToken) return;
+      setLoading(false);
+      showPlayerError('HLS 流失败（' + detail + '），点 ⏭ 换一个台');
     });
-    // 卡住超时检测（12 秒无 playing 事件提示）
+    audio.play().catch((err) => {
+      if (token !== state.loadToken) return;
+      setLoading(false);
+      state.playing = false;
+      showPlayerError('播放失败：' + (err?.message || '电台可能已离线或格式不支持') + '，点 ⏭ 换一个');
+    });
     clearTimeout(playTimeout);
     playTimeout = setTimeout(() => {
-      if (state.playing && audio.readyState < 2) {
-        showPlayerError('连接超时，该电台可能已离线，换一个试试');
-      }
-    }, 12000);
+      if (token !== state.loadToken || !state.loading) return;
+      setLoading(false);
+      showPlayerError('连接超时（8 秒无声音），该电台可能已离线或拥堵，点 ⏭ 换一个');
+    }, 8000);
     updatePlayer();
     renderStations();
     updateMediaSession();
@@ -238,14 +270,36 @@
   }
 
   function stopStation() {
+    state.loadToken++;
     stopRecordingIfAny();
     RadioAPI.detachHls();
+    setLoading(false);
     state.current = null;
+    state.streamUrl = '';
     state.playing = false;
     $('playerError').hidden = true;
     updatePlayer();
     renderStations();
     if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+  }
+
+  // 换下一个可用电台：优先从当前列表里挑已探测为最快且可用的
+  function playNextStation() {
+    const list = state.view === 'favorites' ? FavoritesStore.getAll() : state.stations;
+    if (!list.length) { toast('当前列表没有电台'); return; }
+    const candidates = list.map((s) => ({ s, url: s.url_resolved || s.url }))
+      .filter((x) => x.url && RadioAPI.isHttps(x.url) && x.url !== state.streamUrl);
+    if (!candidates.length) { toast('没有可切换的 HTTPS 电台'); return; }
+    const ranked = candidates.sort((a, b) => {
+      const pa = probeInfo.get(a.url), pb = probeInfo.get(b.url);
+      const sa = pa && pa.ok ? 0 : 1, sb = pb && pb.ok ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      if (pa && pb && pa.ok && pb.ok) return pa.latencyMs - pb.latencyMs;
+      return 0;
+    });
+    playStation(ranked[0].s);
+    // 后台并发探测下一批，持续挑出最快的台
+    triggerProbe(ranked.slice(0, 12).map((x) => x.s));
   }
 
   function updatePlayer() {
@@ -255,7 +309,8 @@
       ? (c.isRecording ? '本地录音回放' : [c.country, c.codec, c.bitrate ? c.bitrate + 'kbps' : ''].filter(Boolean).join(' · ') || '正在播放')
       : '点击任意电台开始播放';
     $('playPauseBtn').textContent = state.playing ? '⏸' : '▶';
-    $('recordBtn').disabled = !c || c.isRecording || !RadioRecorder.isSupported();
+    $('playPauseBtn').disabled = state.loading;
+    $('recordBtn').disabled = !c || c.isRecording || !RadioRecorder.isSupported() || state.loading;
     $('recordBtn').textContent = state.recording ? '⏹ 停止录音' : '⏺ 录音';
     $('recIndicator').hidden = !state.recording;
     $('recTimer').textContent = fmtTime(state.recSeconds);
@@ -274,15 +329,15 @@
     navigator.mediaSession.setActionHandler('stop', stopStation);
   }
 
-  audio.addEventListener('playing', () => { state.playing = true; clearTimeout(playTimeout); $('playerError').hidden = true; updatePlayer(); });
+  audio.addEventListener('playing', () => { state.playing = true; setLoading(false); clearTimeout(playTimeout); $('playerError').hidden = true; });
   audio.addEventListener('pause', () => { state.playing = false; updatePlayer(); });
   audio.addEventListener('ended', () => { state.playing = false; updatePlayer(); });
-  audio.addEventListener('waiting', () => { clearTimeout(playTimeout); });
+  audio.addEventListener('waiting', () => { if (state.loading) $('loadingText').textContent = '缓冲中，请稍候…'; });
   audio.addEventListener('error', () => {
     if (!state.current) return;
+    setLoading(false);
     state.playing = false;
-    showPlayerError('音频流错误：电台可能已停用或格式不受支持');
-    updatePlayer();
+    showPlayerError('音频流错误：电台已停用、跨域受限或格式不支持，点 ⏭ 换一个');
   });
 
   $('playPauseBtn').addEventListener('click', () => {
@@ -291,6 +346,7 @@
     else audio.pause();
   });
   $('stopBtn').addEventListener('click', stopStation);
+  $('nextBtn').addEventListener('click', playNextStation);
   $('volumeSlider').addEventListener('input', (e) => { audio.volume = parseFloat(e.target.value); });
 
   // ---------- 录音 ----------
@@ -323,10 +379,15 @@
       return;
     }
     if (!state.current || state.current.isRecording) { toast('请先播放一个电台再录音'); return; }
+    if (state.loading) { toast('电台尚未连接成功，请稍候'); updatePlayer(); return; }
     try {
       $('recordBtn').disabled = true;
       $('recordBtn').textContent = '检测中…';
-      await RadioRecorder.start(audio, { name: state.current.name, url: state.current.url });
+      await RadioRecorder.start(audio, {
+        name: state.current.name,
+        url: state.current.url,
+        streamUrl: state.streamUrl,
+      });
       state.recording = true;
       state.recSeconds = 0;
       $('recStatus').textContent = '正在录制：' + state.current.name;
@@ -334,9 +395,27 @@
       updatePlayer();
     } catch (err) {
       toast(err.message || '无法录音');
+      $('recStatus').textContent = '录音不可用：' + (err.message || '未知原因');
       updatePlayer();
     }
   });
+
+  // ---------- 后台速度 / 可录性探测 ----------
+  function triggerProbe(stations) {
+    if (!RadioAPI.probeBatch) return;
+    RadioAPI.probeBatch(stations, (s, r) => {
+      const url = s.url_resolved || s.url;
+      probeInfo.set(url, r);
+      if (state.view === 'search' || (state.view === 'favorites' && isFavorited(s))) {
+        renderStations();
+      }
+    }, 12, 4).then(() => {
+      if (state.view === 'search' && state.stations.length) {
+        state.searchStatus = `找到 ${state.stations.length} 个电台 · 探测完成（显示首包延迟与可录标记）`;
+        renderStations();
+      }
+    });
+  }
 
   // ---------- 搜索 ----------
   async function loadCountries() {
@@ -369,10 +448,11 @@
         limit: 60,
       });
       state.stations = stations;
-      state.searchStatus = `找到 ${stations.length} 个电台${$('httpsOnly').checked ? '（仅 HTTPS）' : ''}`;
+      state.searchStatus = `找到 ${stations.length} 个电台${$('httpsOnly').checked ? '（仅 HTTPS）' : ''} · 正在检测速度与可录性…`;
       if (state.view !== 'search') switchView('search');
       else renderStations();
       toast(state.searchStatus);
+      triggerProbe(stations);
     } catch (err) {
       state.searchStatus = '搜索失败：' + err.message;
       state.stations = [];

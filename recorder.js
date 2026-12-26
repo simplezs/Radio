@@ -3,7 +3,7 @@
   'use strict';
 
   const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
-  const CORS_MESSAGE = '该电台流不允许跨域录制（CORS 限制），无法录音';
+  const CORS_MESSAGE = '该电台未提供跨域权限（CORS），浏览器无法录制此电台';
 
   let session = null;
   let lastError = null;
@@ -23,13 +23,16 @@
       typeof window !== 'undefined' && window.MediaRecorder);
   }
 
-  // 用带 Range 的 CORS 请求探测该流是否允许跨域读取；忽略 Range 的服务只要响应 ok 也算可录
+  // 探测真实流地址是否允许跨域读取；HLS 时由调用方传入真实 m3u8 地址
   async function checkCors(url) {
     if (!url) return false;
+    if (window.RadioAPI && typeof window.RadioAPI.probeStream === 'function') {
+      const r = await window.RadioAPI.probeStream(url, 5000);
+      return r.ok && r.cors;
+    }
     try {
       const response = await fetch(url, {
         mode: 'cors',
-        headers: { Range: 'bytes=0-0' },
         signal: AbortSignal.timeout(6000),
       });
       if (response.body && typeof response.body.cancel === 'function') {
@@ -54,7 +57,8 @@
     s.timer = null;
     stopTracks(s.stream);
 
-    if (!s.save || !s.chunks.length) {
+    const err = s.recordError || lastError;
+    if (!s.save || err || !s.chunks.length) {
       s.resolveStop(null);
       return;
     }
@@ -62,7 +66,7 @@
     const blob = new Blob(s.chunks, { type: s.mimeType || 'audio/webm' });
     const record = {
       stationName: s.meta && s.meta.name,
-      stationUrl: s.meta && s.meta.url,
+      stationUrl: s.streamUrl,
       blob,
       duration: s.duration,
       createdAt: Date.now(),
@@ -74,13 +78,12 @@
       .then((saved) => {
         s.resolveStop(saved && typeof saved === 'object' ? saved : record);
       })
-      .catch((err) => {
-        lastError = err && err.message ? err.message : String(err);
-        s.rejectStop(err);
+      .catch((e) => {
+        lastError = e && e.message ? e.message : String(e);
+        s.rejectStop(e);
       });
   }
 
-  // 统一收尾：停止计时器与轨道，等 MediaRecorder 的 onstop 完成后再结算 Promise
   function finalize(s) {
     if (s.finalizing) return s.done;
     s.finalizing = true;
@@ -101,28 +104,34 @@
     return s.done;
   }
 
+  // meta: { name, url, streamUrl } — streamUrl 为真实音频流地址（HLS 时为 m3u8）
   async function start(audioEl, meta) {
     lastError = null;
-    const url = audioEl.currentSrc || audioEl.src;
-    const corsOk = await checkCors(url);
+    const streamUrl = (meta && meta.streamUrl) || audioEl.currentSrc || audioEl.src;
+    const corsOk = await checkCors(streamUrl);
     if (!corsOk) {
       lastError = CORS_MESSAGE;
       throw new Error(CORS_MESSAGE);
     }
 
-    // 同一元素的 captureStream 会复用原流，先等上一次会话彻底结束再捕获
     if (session) await cancel();
 
     let stream;
     try {
       stream = audioEl.captureStream ? audioEl.captureStream() : audioEl.mozCaptureStream();
     } catch (err) {
-      lastError = err && err.message ? err.message : '无法捕获音频轨道';
+      lastError = '无法捕获音频轨道：' + (err && err.message ? err.message : String(err));
       throw new Error(lastError);
     }
     if (!stream || typeof stream.getAudioTracks !== 'function' || stream.getAudioTracks().length === 0) {
       stopTracks(stream);
-      lastError = '无法捕获音频轨道';
+      lastError = '无法捕获音频轨道（浏览器不支持或媒体未加载）';
+      throw new Error(lastError);
+    }
+    // 被污染的音轨 mute 属性可能为 true，或 readyState 为 ended
+    if (stream.getAudioTracks().some((t) => t.muted || t.readyState === 'ended')) {
+      stopTracks(stream);
+      lastError = '音频轨道受跨域保护，无法录制（需电台支持 CORS 或使用代理）';
       throw new Error(lastError);
     }
 
@@ -132,7 +141,7 @@
       recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     } catch (err) {
       stopTracks(stream);
-      lastError = err && err.message ? err.message : String(err);
+      lastError = '录音器初始化失败：' + (err && err.message ? err.message : String(err));
       throw new Error(lastError);
     }
 
@@ -141,6 +150,7 @@
     const s = {
       recorder,
       stream,
+      streamUrl,
       chunks,
       mimeType,
       meta,
@@ -148,6 +158,7 @@
       duration: 0,
       timer: null,
       save: false,
+      recordError: null,
       finalizing: false,
       finished: false,
       done: null,
@@ -159,7 +170,9 @@
       if (e.data && e.data.size > 0) chunks.push(e.data);
     };
     recorder.onerror = (e) => {
-      lastError = (e && e.error && e.error.message) || '录音出错';
+      s.recordError = (e && e.error && e.error.message) || '录音过程中出错';
+      lastError = s.recordError;
+      finalize(s);
     };
     recorder.onstop = () => finish(s);
 
@@ -183,7 +196,12 @@
   }
 
   function stop() {
-    if (!session) return Promise.resolve(null);
+    if (!session || session.recordError) {
+      const e = session && session.recordError;
+      const s = session;
+      if (s) { s.save = false; return finalize(s).then(() => { throw new Error(e || '录音失败'); }); }
+      return Promise.resolve(null);
+    }
     const s = session;
     s.save = true;
     return finalize(s);
